@@ -1859,6 +1859,13 @@ function NeverLose:RegisiterHandler(Handler: Frame , Signal)
 			Callback = EmptyFunction,
 		});
 
+		-- [PULSE] ЗНАЧЕНИЕ НОРМАЛИЗУЕМ СРАЗУ. Раньше Rounding применялся ТОЛЬКО при
+		-- перетаскивании, а Default печатался как есть: пришло 184.13174420779774 — в узкий
+		-- бокс влезала середина строки, и юзер видел "74420" вместо "184".
+		Config.Default = NeverLose.Rounding(
+			math.clamp(tonumber(Config.Default) or Config.Min, Config.Min, Config.Max),
+			Config.Rounding);
+
 		local SliderLib = {};
 
 		SliderLib.GetSize = LPH_NO_VIRTUALIZE(function()
@@ -2152,7 +2159,10 @@ function NeverLose:RegisiterHandler(Handler: Frame , Signal)
 		end;
 
 		function SliderLib:SetValue(v)
-			Config.Default = v;
+			-- [PULSE] то же и здесь: снаружи прилетает сырое число из чужого состояния
+			Config.Default = NeverLose.Rounding(
+				math.clamp(tonumber(v) or Config.Min, Config.Min, Config.Max),
+				Config.Rounding);
 
 			if Signal:GetValue() then
 				NeverLose.PlayAnimate(SlideMoving,SlowyTween,{
@@ -3480,6 +3490,21 @@ function NeverLose:RegisiterItem(Frame: Frame , Signel)
 			UpdateWarp();
 		end;
 
+		-- [PULSE] ПОДПИСЬ НЕ ДОЛЖНА ЗАЛЕЗАТЬ ПОД КОНТРОЛЫ. У метки стояла ширина 1 пиксель:
+		-- Roblox рисует текст за границы фрейма, поэтому длинная подпись уезжала прямо под
+		-- тумблер/слайдер справа (выглядело как "кнопки стоят поверх текста"). Теперь ширина
+		-- метки = строка минус фактическая ширина контролов, а лишнее обрезается многоточием.
+		-- Для Warp-строк (абзац-заметка) ширину не трогаем — там своя раскладка и перенос.
+		if not Warp then
+			BasedLabel.TextTruncate = Enum.TextTruncate.AtEnd;
+			local FitLabel = LPH_NO_VIRTUALIZE(function()
+				local used = UIListLayout.AbsoluteContentSize.X;
+				BasedLabel.Size = UDim2.new(1, -(22 + used + 10), 0, 15);
+			end);
+			FitLabel();
+			NeverLose:AddSignal(UIListLayout:GetPropertyChangedSignal('AbsoluteContentSize'):Connect(FitLabel));
+		end;
+
 		local handle = NeverLose:RegisiterHandler(BasedHandler , Signel);
 
 		handle.Root = BasedFrame;
@@ -3592,7 +3617,9 @@ function NeverLose:RegisiterItem(Frame: Frame , Signel)
 		BasedLabel.BorderColor3 = Color3.fromRGB(0, 0, 0)
 		BasedLabel.BorderSizePixel = 0
 		BasedLabel.Position = UDim2.new(0, 35, 0, 6)
-		BasedLabel.Size = UDim2.new(0,1, 0, 15)
+		-- [PULSE] было UDim2.new(0,1,0,15) — при длинном названии текст вылезал за кнопку
+		BasedLabel.Size = UDim2.new(1, -46, 0, 15)
+		BasedLabel.TextTruncate = Enum.TextTruncate.AtEnd
 		BasedLabel.ZIndex = LayerIndex + 9
 		BasedLabel.Font = Enum.Font.GothamMedium
 		BasedLabel.Text = Config.Name;
@@ -3834,6 +3861,742 @@ function NeverLose:RegisiterItem(Frame: Frame , Signel)
 
 		return UserFrameItem;
 	end;
+
+	function idx:AddPlayerList(Config)
+		local RawExcludeLocal = Config and Config.ExcludeLocal;
+
+		Config = NeverLose:ProcessParams(Config , {
+			Name = "Players",
+			Height = 150,
+			ExcludeLocal = true,
+			MultiSelect = false,
+			Callback = EmptyFunction,
+			SubText = nil,
+			ToolTip = nil,
+		});
+
+		if RawExcludeLocal == false then
+			Config.ExcludeLocal = false;
+		end;
+
+		local ListHeight = math.max(40 , math.floor(tonumber(Config.Height) or 150));
+		local RightInset = (Config.MultiSelect and 28) or 8;
+
+		local PlayerList = {};
+		local ListFrame = Instance.new("Frame")
+		local UICorner = Instance.new("UICorner")
+		local LineFrame = Instance.new("Frame")
+		local ListScroll = Instance.new("ScrollingFrame")
+		local UIListLayout = Instance.new("UIListLayout")
+		local EmptyLabel = Instance.new("TextLabel")
+
+		ListFrame.Name = NeverLose.RandomString();
+		ListFrame.Parent = Frame
+		ListFrame.BackgroundColor3 = Color3.fromRGB(25, 27, 33)
+		ListFrame.BackgroundTransparency = 1.000
+		ListFrame.BorderColor3 = Color3.fromRGB(0, 0, 0)
+		ListFrame.BorderSizePixel = 0
+		ListFrame.ClipsDescendants = true
+		ListFrame.Size = UDim2.new(1, 0, 0, ListHeight + 10)
+		ListFrame.ZIndex = LayerIndex + 8
+
+		NeverLose:AddQuery(ListFrame , Config.Name);
+
+		local QueryEntry = NeverLose.NameRegisitry[#NeverLose.NameRegisitry];
+
+		UICorner.CornerRadius = UDim.new(0, 10)
+		UICorner.Parent = ListFrame
+
+		LineFrame.Name = NeverLose.RandomString();
+		LineFrame.Parent = ListFrame
+		LineFrame.AnchorPoint = Vector2.new(0.5, 1)
+		LineFrame.BackgroundColor3 = Color3.fromRGB(45, 48, 58)
+		LineFrame.BackgroundTransparency = 0.650
+		LineFrame.BorderColor3 = Color3.fromRGB(0, 0, 0)
+		LineFrame.BorderSizePixel = 0
+		LineFrame.Position = UDim2.new(0.5, 0, 1, 0)
+		LineFrame.Size = UDim2.new(1, -20, 0, 1)
+		LineFrame.ZIndex = LayerIndex + 11
+
+		ListScroll.Name = NeverLose.RandomString();
+		ListScroll.Parent = ListFrame
+		ListScroll.Active = true
+		ListScroll.AnchorPoint = Vector2.new(0.5, 0)
+		ListScroll.BackgroundColor3 = Color3.fromRGB(255, 255, 255)
+		ListScroll.BackgroundTransparency = 1.000
+		ListScroll.BorderColor3 = Color3.fromRGB(0, 0, 0)
+		ListScroll.BorderSizePixel = 0
+		ListScroll.ClipsDescendants = true
+		ListScroll.Position = UDim2.new(0.5, 0, 0, 5)
+		ListScroll.Size = UDim2.new(1, -16, 0, ListHeight)
+		ListScroll.CanvasSize = UDim2.fromOffset(0, 0)
+		ListScroll.ScrollBarThickness = 2
+		ListScroll.ScrollBarImageColor3 = Color3.fromRGB(45, 48, 58)
+		ListScroll.ScrollBarImageTransparency = 0.350
+		ListScroll.ScrollingDirection = Enum.ScrollingDirection.Y
+		ListScroll.ZIndex = LayerIndex + 9
+
+		UIListLayout.Parent = ListScroll
+		UIListLayout.HorizontalAlignment = Enum.HorizontalAlignment.Center
+		UIListLayout.SortOrder = Enum.SortOrder.LayoutOrder
+		UIListLayout.Padding = UDim.new(0, 3)
+
+		NeverLose:AddSignal(UIListLayout:GetPropertyChangedSignal('AbsoluteContentSize'):Connect(LPH_NO_VIRTUALIZE(function()
+			ListScroll.CanvasSize = UDim2.fromOffset(0 , UIListLayout.AbsoluteContentSize.Y + 1);
+		end)));
+
+		EmptyLabel.Name = NeverLose.RandomString();
+		EmptyLabel.Parent = ListFrame
+		EmptyLabel.AnchorPoint = Vector2.new(0.5, 0.5)
+		EmptyLabel.BackgroundColor3 = Color3.fromRGB(255, 255, 255)
+		EmptyLabel.BackgroundTransparency = 1.000
+		EmptyLabel.BorderColor3 = Color3.fromRGB(0, 0, 0)
+		EmptyLabel.BorderSizePixel = 0
+		EmptyLabel.Position = UDim2.new(0.5, 0, 0.5, 0)
+		EmptyLabel.Size = UDim2.new(1, -20, 0, 15)
+		EmptyLabel.ZIndex = LayerIndex + 9
+		EmptyLabel.Font = Enum.Font.GothamMedium
+		EmptyLabel.Text = "no players"
+		EmptyLabel.TextColor3 = Color3.fromRGB(255, 255, 255)
+		EmptyLabel.TextSize = 12.000
+		EmptyLabel.TextTransparency = 1.000
+
+		local Rows = {};
+		local SelectedList = {};
+		local Ignored = {};
+		local Sorted = {};
+		local Wanted = {};
+		local Existing = {};
+		local Taken = {};
+		local Selected = nil;
+		local Rendered = (Signel:GetValue() and true) or false;
+		local VisibleCount = 0;
+		local ApplyRowVisual;
+		local IsSelected;
+
+		local GetSubText = LPH_NO_VIRTUALIZE(function(Player)
+			if typeof(Config.SubText) == 'function' then
+				local ok , result = pcall(Config.SubText , Player);
+
+				if ok and result then
+					return tostring(result);
+				end;
+
+				return "";
+			end;
+
+			if Player.Team then
+				return Player.Team.Name;
+			end;
+
+			if Player.DisplayName ~= Player.Name then
+				return Player.DisplayName;
+			end;
+
+			return "";
+		end);
+
+		IsSelected = LPH_NO_VIRTUALIZE(function(Player)
+			if not Player then
+				return false;
+			end;
+
+			if Config.MultiSelect then
+				return table.find(SelectedList , Player) ~= nil;
+			end;
+
+			return Selected == Player;
+		end);
+
+		ApplyRowVisual = LPH_NO_VIRTUALIZE(function(Row , Animate)
+			local Info = (Animate and SlowyTween) or ManualTween;
+
+			if not Row.Player or not Rendered then
+				NeverLose.PlayAnimate(Row.Frame , Info , {
+					BackgroundTransparency = 1
+				});
+
+				NeverLose.PlayAnimate(Row.Stroke , Info , {
+					Transparency = 1
+				});
+
+				NeverLose.PlayAnimate(Row.Holder , Info , {
+					BackgroundTransparency = 1
+				});
+
+				NeverLose.PlayAnimate(Row.Icon , Info , {
+					TextTransparency = 1
+				});
+
+				NeverLose.PlayAnimate(Row.Image , Info , {
+					ImageTransparency = 1
+				});
+
+				NeverLose.PlayAnimate(Row.NameLabel , Info , {
+					TextTransparency = 1
+				});
+
+				NeverLose.PlayAnimate(Row.SubLabel , Info , {
+					TextTransparency = 1
+				});
+
+				if Row.Mark then
+					NeverLose.PlayAnimate(Row.Mark , Info , {
+						TextTransparency = 1
+					});
+				end;
+
+				return;
+			end;
+
+			local IsActive = IsSelected(Row.Player);
+
+			NeverLose.PlayAnimate(Row.Frame , Info , {
+				BackgroundColor3 = (IsActive and NeverLose.AccentColor) or Color3.fromRGB(25, 27, 33),
+				BackgroundTransparency = (IsActive and 0.850) or (Row.Hovered and 0.350) or 1
+			});
+
+			NeverLose.PlayAnimate(Row.Stroke , Info , {
+				Color = (IsActive and NeverLose.AccentColor) or Color3.fromRGB(45, 48, 58),
+				Transparency = (IsActive and 0.350) or (Row.Hovered and 0.750) or 1
+			});
+
+			NeverLose.PlayAnimate(Row.Holder , Info , {
+				BackgroundTransparency = (Row.Loaded and 1) or 0.350
+			});
+
+			NeverLose.PlayAnimate(Row.Icon , Info , {
+				TextTransparency = (Row.Loaded and 1) or 0.500
+			});
+
+			NeverLose.PlayAnimate(Row.Image , Info , {
+				ImageTransparency = (Row.Loaded and 0) or 1
+			});
+
+			NeverLose.PlayAnimate(Row.NameLabel , Info , {
+				TextTransparency = (IsActive and 0) or (Row.Hovered and 0.150) or 0.350
+			});
+
+			NeverLose.PlayAnimate(Row.SubLabel , Info , {
+				TextTransparency = ((Row.SubLabel.Text == "") and 1) or 0.550
+			});
+
+			if Row.Mark then
+				NeverLose.PlayAnimate(Row.Mark , Info , {
+					TextTransparency = (IsActive and 0.250) or 1
+				});
+			end;
+		end);
+
+		local FindRow = LPH_NO_VIRTUALIZE(function(Player)
+			for i = 1 , #Rows do
+				if Rows[i].Player == Player then
+					return Rows[i];
+				end;
+			end;
+
+			return nil;
+		end);
+
+		local FindFreeRow = LPH_NO_VIRTUALIZE(function()
+			for i = 1 , #Rows do
+				if not Rows[i].Player then
+					return Rows[i];
+				end;
+			end;
+
+			return nil;
+		end);
+
+		local CreateRow = LPH_NO_VIRTUALIZE(function()
+			local Row = {
+				Player = nil,
+				Hovered = false,
+				Loaded = false,
+				UserId = 0,
+			};
+
+			local RowFrame = Instance.new("Frame")
+			local RowCorner = Instance.new("UICorner")
+			local RowStroke = Instance.new("UIStroke")
+			local AvatarHolder = Instance.new("Frame")
+			local AvatarCorner = Instance.new("UICorner")
+			local AvatarIcon = Instance.new("TextLabel")
+			local AvatarImage = Instance.new("ImageLabel")
+			local AvatarImageCorner = Instance.new("UICorner")
+			local NameLabel = Instance.new("TextLabel")
+			local SubLabel = Instance.new("TextLabel")
+
+			RowFrame.Name = NeverLose.RandomString();
+			RowFrame.Parent = ListScroll
+			RowFrame.BackgroundColor3 = Color3.fromRGB(25, 27, 33)
+			RowFrame.BackgroundTransparency = 1.000
+			RowFrame.BorderColor3 = Color3.fromRGB(0, 0, 0)
+			RowFrame.BorderSizePixel = 0
+			RowFrame.ClipsDescendants = true
+			RowFrame.Size = UDim2.new(1, 0, 0, 30)
+			RowFrame.Visible = false
+			RowFrame.ZIndex = LayerIndex + 10
+
+			RowCorner.CornerRadius = UDim.new(0, 10)
+			RowCorner.Parent = RowFrame
+
+			RowStroke.Transparency = 1
+			RowStroke.Color = Color3.fromRGB(45, 48, 58)
+			RowStroke.Parent = RowFrame
+
+			AvatarHolder.Name = NeverLose.RandomString();
+			AvatarHolder.Parent = RowFrame
+			AvatarHolder.AnchorPoint = Vector2.new(0, 0.5)
+			AvatarHolder.BackgroundColor3 = Color3.fromRGB(20, 22, 27)
+			AvatarHolder.BackgroundTransparency = 1.000
+			AvatarHolder.BorderColor3 = Color3.fromRGB(0, 0, 0)
+			AvatarHolder.BorderSizePixel = 0
+			AvatarHolder.ClipsDescendants = true
+			AvatarHolder.Position = UDim2.new(0, 6, 0.5, 0)
+			AvatarHolder.Size = UDim2.new(0, 22, 0, 22)
+			AvatarHolder.ZIndex = LayerIndex + 11
+
+			AvatarCorner.CornerRadius = UDim.new(1, 0)
+			AvatarCorner.Parent = AvatarHolder
+
+			AvatarIcon.Name = NeverLose.RandomString();
+			AvatarIcon.Parent = AvatarHolder
+			AvatarIcon.AnchorPoint = Vector2.new(0.5, 0.5)
+			AvatarIcon.BackgroundColor3 = Color3.fromRGB(255, 255, 255)
+			AvatarIcon.BackgroundTransparency = 1.000
+			AvatarIcon.BorderColor3 = Color3.fromRGB(0, 0, 0)
+			AvatarIcon.BorderSizePixel = 0
+			AvatarIcon.Position = UDim2.new(0.5, 0, 0.5, 0)
+			AvatarIcon.Size = UDim2.new(0, 16, 0, 16)
+			AvatarIcon.ZIndex = LayerIndex + 12
+			AvatarIcon.FontFace = NeverLose.BuiltInBold
+			AvatarIcon.Text = "person"
+			AvatarIcon.TextColor3 = Color3.fromRGB(223, 223, 223)
+			AvatarIcon.TextSize = 14.000
+			AvatarIcon.TextTransparency = 1.000
+			AvatarIcon.TextWrapped = true
+
+			AvatarImage.Name = NeverLose.RandomString();
+			AvatarImage.Parent = AvatarHolder
+			AvatarImage.BackgroundColor3 = Color3.fromRGB(255, 255, 255)
+			AvatarImage.BackgroundTransparency = 1.000
+			AvatarImage.BorderColor3 = Color3.fromRGB(0, 0, 0)
+			AvatarImage.BorderSizePixel = 0
+			AvatarImage.Position = UDim2.new(0, 0, 0, 0)
+			AvatarImage.Size = UDim2.new(1, 0, 1, 0)
+			AvatarImage.ZIndex = LayerIndex + 13
+			AvatarImage.Image = ""
+			AvatarImage.ImageTransparency = 1.000
+			AvatarImage.ScaleType = Enum.ScaleType.Crop
+
+			AvatarImageCorner.CornerRadius = UDim.new(1, 0)
+			AvatarImageCorner.Parent = AvatarImage
+
+			NameLabel.Name = NeverLose.RandomString();
+			NameLabel.Parent = RowFrame
+			NameLabel.AnchorPoint = Vector2.new(0, 0.5)
+			NameLabel.BackgroundColor3 = Color3.fromRGB(255, 255, 255)
+			NameLabel.BackgroundTransparency = 1.000
+			NameLabel.BorderColor3 = Color3.fromRGB(0, 0, 0)
+			NameLabel.BorderSizePixel = 0
+			NameLabel.Position = UDim2.new(0, 35, 0.5, 0)
+			NameLabel.Size = UDim2.new(1, -(125 + RightInset), 0, 15)
+			NameLabel.ZIndex = LayerIndex + 11
+			NameLabel.Font = Enum.Font.GothamMedium
+			NameLabel.Text = ""
+			NameLabel.TextColor3 = Color3.fromRGB(255, 255, 255)
+			NameLabel.TextSize = 13.000
+			NameLabel.TextTransparency = 1.000
+			NameLabel.TextTruncate = Enum.TextTruncate.AtEnd
+			NameLabel.TextXAlignment = Enum.TextXAlignment.Left
+
+			SubLabel.Name = NeverLose.RandomString();
+			SubLabel.Parent = RowFrame
+			SubLabel.AnchorPoint = Vector2.new(1, 0.5)
+			SubLabel.BackgroundColor3 = Color3.fromRGB(255, 255, 255)
+			SubLabel.BackgroundTransparency = 1.000
+			SubLabel.BorderColor3 = Color3.fromRGB(0, 0, 0)
+			SubLabel.BorderSizePixel = 0
+			SubLabel.Position = UDim2.new(1, -RightInset, 0.5, 0)
+			SubLabel.Size = UDim2.new(0, 85, 0, 14)
+			SubLabel.ZIndex = LayerIndex + 11
+			SubLabel.Font = Enum.Font.GothamMedium
+			SubLabel.Text = ""
+			SubLabel.TextColor3 = Color3.fromRGB(255, 255, 255)
+			SubLabel.TextSize = 11.000
+			SubLabel.TextTransparency = 1.000
+			SubLabel.TextTruncate = Enum.TextTruncate.AtEnd
+			SubLabel.TextXAlignment = Enum.TextXAlignment.Right
+
+			Row.Frame = RowFrame;
+			Row.Stroke = RowStroke;
+			Row.Holder = AvatarHolder;
+			Row.Icon = AvatarIcon;
+			Row.Image = AvatarImage;
+			Row.NameLabel = NameLabel;
+			Row.SubLabel = SubLabel;
+			Row.Mark = nil;
+
+			if Config.MultiSelect then
+				local MarkIcon = Instance.new("TextLabel")
+
+				MarkIcon.Name = NeverLose.RandomString();
+				MarkIcon.Parent = RowFrame
+				MarkIcon.AnchorPoint = Vector2.new(1, 0.5)
+				MarkIcon.BackgroundColor3 = Color3.fromRGB(255, 255, 255)
+				MarkIcon.BackgroundTransparency = 1.000
+				MarkIcon.BorderColor3 = Color3.fromRGB(0, 0, 0)
+				MarkIcon.BorderSizePixel = 0
+				MarkIcon.Position = UDim2.new(1, -6, 0.5, 0)
+				MarkIcon.Size = UDim2.new(0, 18, 0, 18)
+				MarkIcon.ZIndex = LayerIndex + 11
+				MarkIcon.FontFace = NeverLose.BuiltInBold
+				MarkIcon.Text = "check"
+				MarkIcon.TextColor3 = Color3.fromRGB(223, 223, 223)
+				MarkIcon.TextSize = 16.000
+				MarkIcon.TextTransparency = 1.000
+				MarkIcon.TextWrapped = true
+
+				Row.Mark = MarkIcon;
+			end;
+
+			local RowInput = NeverLose:CreateInput(RowFrame , LPH_NO_VIRTUALIZE(function()
+				local Target = Row.Player;
+
+				if not Target then
+					return;
+				end;
+
+				if Config.MultiSelect then
+					local Index = table.find(SelectedList , Target);
+
+					if Index then
+						table.remove(SelectedList , Index);
+					else
+						table.insert(SelectedList , Target);
+					end;
+
+					ApplyRowVisual(Row , true);
+
+					Config.Callback(Target , IsSelected(Target));
+				else
+					local Previous = Selected;
+
+					Selected = Target;
+
+					if Previous and Previous ~= Target then
+						local PreviousRow = FindRow(Previous);
+
+						if PreviousRow then
+							ApplyRowVisual(PreviousRow , true);
+						end;
+					end;
+
+					ApplyRowVisual(Row , true);
+
+					Config.Callback(Target);
+				end;
+			end));
+
+			NeverLose:AddSignal(RowInput.MouseEnter:Connect(LPH_NO_VIRTUALIZE(function()
+				Row.Hovered = true;
+
+				ApplyRowVisual(Row , true);
+			end)));
+
+			NeverLose:AddSignal(RowInput.MouseLeave:Connect(LPH_NO_VIRTUALIZE(function()
+				Row.Hovered = false;
+
+				ApplyRowVisual(Row , true);
+			end)));
+
+			NeverLose:AddSignal(AvatarImage:GetPropertyChangedSignal('IsLoaded'):Connect(LPH_NO_VIRTUALIZE(function()
+				if AvatarImage.IsLoaded and not Row.Loaded then
+					Row.Loaded = true;
+
+					ApplyRowVisual(Row , true);
+				end;
+			end)));
+
+			table.insert(Rows , Row);
+
+			return Row;
+		end);
+
+		local SetRowPlayer = LPH_NO_VIRTUALIZE(function(Row , Player)
+			Row.Player = Player;
+			Row.NameLabel.Text = Player.Name;
+			Row.SubLabel.Text = GetSubText(Player);
+
+			if Row.UserId ~= Player.UserId then
+				Row.UserId = Player.UserId;
+				Row.Loaded = false;
+				Row.Image.ImageTransparency = 1;
+				Row.Image.Image = "rbxthumb://type=AvatarHeadShot&id=" .. tostring(Player.UserId) .. "&w=48&h=48";
+			end;
+
+			if Row.Image.IsLoaded then
+				Row.Loaded = true;
+			end;
+		end);
+
+		local SortByName = LPH_NO_VIRTUALIZE(function(a , b)
+			return string.lower(a.Name) < string.lower(b.Name);
+		end);
+
+		local Refresh = LPH_NO_VIRTUALIZE(function()
+			for Player in next , Ignored do
+				if not Player.Parent then
+					Ignored[Player] = nil;
+				end;
+			end;
+
+			table.clear(Sorted);
+			table.clear(Wanted);
+			table.clear(Existing);
+			table.clear(Taken);
+
+			local Current = Players:GetPlayers();
+
+			for i = 1 , #Current do
+				local Player = Current[i];
+
+				if not Ignored[Player] and not (Config.ExcludeLocal and Player == LocalPlayer) then
+					table.insert(Sorted , Player);
+				end;
+			end;
+
+			table.sort(Sorted , SortByName);
+
+			for i = 1 , #Sorted do
+				Wanted[Sorted[i]] = i;
+			end;
+
+			local LostSelection = false;
+
+			if Config.MultiSelect then
+				for i = #SelectedList , 1 , -1 do
+					if not Wanted[SelectedList[i]] then
+						table.remove(SelectedList , i);
+
+						LostSelection = true;
+					end;
+				end;
+			else
+				if Selected and not Wanted[Selected] then
+					Selected = nil;
+					LostSelection = true;
+				end;
+			end;
+
+			for i = 1 , #Rows do
+				local Row = Rows[i];
+
+				if Row.Player and not Wanted[Row.Player] then
+					Row.Player = nil;
+					Row.Hovered = false;
+					Row.Frame.Visible = false;
+
+					ApplyRowVisual(Row , false);
+				end;
+
+				if Row.Player then
+					Existing[Row.Player] = Row;
+				end;
+			end;
+
+			for i = 1 , #Sorted do
+				local Player = Sorted[i];
+				local Row = Existing[Player];
+
+				if not Row then
+					Row = FindFreeRow();
+				end;
+
+				if not Row then
+					Row = CreateRow();
+				end;
+
+				SetRowPlayer(Row , Player);
+
+				Taken[Row] = true;
+
+				Row.Frame.LayoutOrder = i;
+				Row.Frame.Visible = true;
+
+				ApplyRowVisual(Row , false);
+			end;
+
+			for i = 1 , #Rows do
+				local Row = Rows[i];
+
+				if not Taken[Row] then
+					Row.Player = nil;
+					Row.Hovered = false;
+					Row.Frame.Visible = false;
+
+					ApplyRowVisual(Row , false);
+				end;
+			end;
+
+			VisibleCount = #Sorted;
+
+			NeverLose.PlayAnimate(EmptyLabel , SlowyTween , {
+				TextTransparency = ((Rendered and VisibleCount == 0) and 0.500) or 1
+			});
+
+			if QueryEntry then
+				local Keywords = {'players' , 'player list' , tostring(Config.Name)};
+
+				for i = 1 , #Sorted do
+					table.insert(Keywords , Sorted[i].Name);
+
+					if Sorted[i].DisplayName ~= Sorted[i].Name then
+						table.insert(Keywords , Sorted[i].DisplayName);
+					end;
+				end;
+
+				QueryEntry.Idx = table.concat(Keywords , ' ');
+			end;
+
+			if LostSelection then
+				Config.Callback(nil);
+			end;
+		end);
+
+		local Pending = false;
+		local QueueRefresh = LPH_NO_VIRTUALIZE(function()
+			if Pending then
+				return;
+			end;
+
+			Pending = true;
+
+			task.defer(LPH_NO_VIRTUALIZE(function()
+				Pending = false;
+
+				if ListFrame.Parent then
+					Refresh();
+				end;
+			end));
+		end);
+
+		NeverLose:AddSignal(Players.PlayerAdded:Connect(LPH_NO_VIRTUALIZE(function()
+			QueueRefresh();
+		end)));
+
+		NeverLose:AddSignal(Players.PlayerRemoving:Connect(LPH_NO_VIRTUALIZE(function(Player)
+			Ignored[Player] = true;
+
+			QueueRefresh();
+		end)));
+
+		PlayerList.Root = ListFrame;
+		PlayerList.Rows = Rows;
+
+		PlayerList.SetRender = LPH_NO_VIRTUALIZE(function(value)
+			Rendered = (value and true) or false;
+
+			ListScroll.ScrollingEnabled = Rendered;
+
+			NeverLose.PlayAnimate(LineFrame , SlowyTween , {
+				BackgroundTransparency = (Rendered and 0.650) or 1
+			});
+
+			NeverLose.PlayAnimate(ListScroll , SlowyTween , {
+				ScrollBarImageTransparency = (Rendered and 0.350) or 1
+			});
+
+			NeverLose.PlayAnimate(EmptyLabel , SlowyTween , {
+				TextTransparency = ((Rendered and VisibleCount == 0) and 0.500) or 1
+			});
+
+			for i = 1 , #Rows do
+				ApplyRowVisual(Rows[i] , true);
+			end;
+		end);
+
+		function PlayerList:Refresh()
+			Refresh();
+
+			return PlayerList;
+		end;
+
+		function PlayerList:GetSelected()
+			if Config.MultiSelect then
+				local Copy = {};
+
+				for i = 1 , #SelectedList do
+					table.insert(Copy , SelectedList[i]);
+				end;
+
+				return Copy;
+			end;
+
+			return Selected;
+		end;
+
+		function PlayerList:SetSelected(Value)
+			if Config.MultiSelect then
+				table.clear(SelectedList);
+
+				if typeof(Value) == 'table' then
+					for i , Player in next , Value do
+						if typeof(Player) == 'Instance' and Player:IsA('Player') then
+							table.insert(SelectedList , Player);
+						end;
+					end;
+				elseif Value then
+					table.insert(SelectedList , Value);
+				end;
+			else
+				Selected = Value;
+			end;
+
+			for i = 1 , #Rows do
+				ApplyRowVisual(Rows[i] , true);
+			end;
+
+			Config.Callback(Value);
+
+			return PlayerList;
+		end;
+
+		function PlayerList:SetVisible(val)
+			ListFrame.Visible = val;
+		end;
+
+		function PlayerList:SetHeight(value)
+			ListHeight = math.max(40 , math.floor(tonumber(value) or ListHeight));
+
+			ListScroll.Size = UDim2.new(1, -16, 0, ListHeight);
+
+			NeverLose.PlayAnimate(ListFrame , SlowyTween , {
+				Size = UDim2.new(1, 0, 0, ListHeight + 10)
+			});
+
+			return PlayerList;
+		end;
+
+		function PlayerList:ToolTip(Content)
+			PlayerList.Tip = NeverLose:CreateToolTips(ListFrame , Config.Name , Content);
+
+			return PlayerList;
+		end;
+
+		if Config.ToolTip then
+			PlayerList.Tip = NeverLose:CreateToolTips(ListFrame , Config.Name , Config.ToolTip);
+		end;
+
+		Refresh();
+
+		PlayerList.SetRender(Signel:GetValue());
+		Signel:Connect(PlayerList.SetRender);
+
+		return PlayerList;
+	end;
+
 
 	return idx;
 end;
@@ -4981,7 +5744,12 @@ function NeverLose:CreateWindow(Config)
 			local UIListLayout = Instance.new("UIListLayout")
 
 			SectionFrame.Name = NeverLose.RandomString();
-			SectionFrame.Parent = (string.lower(Config.Position) == 'left' and LeftScroll) or RightScroll
+			local __Host = Tab.__SubTabHost;
+			local __HostLeft = (__Host and __Host.LeftScroll) or LeftScroll;
+			local __HostRight = (__Host and __Host.RightScroll) or RightScroll;
+			local __HostSignal = (__Host and __Host.Signal) or Tab.Signal;
+
+			SectionFrame.Parent = (string.lower(Config.Position) == 'left' and __HostLeft) or __HostRight
 			SectionFrame.BackgroundColor3 = Color3.fromRGB(255, 255, 255)
 			SectionFrame.BackgroundTransparency = 1.000
 			SectionFrame.BorderColor3 = Color3.fromRGB(0, 0, 0)
@@ -5044,7 +5812,7 @@ function NeverLose:CreateWindow(Config)
 				end;
 			end));
 
-			local Section = NeverLose:RegisiterItem(SectionHandler , Tab.Signal);
+			local Section = NeverLose:RegisiterItem(SectionHandler , __HostSignal);
 
 			Section.SetRender = LPH_NO_VIRTUALIZE(function(value)
 				if value then
@@ -5074,11 +5842,538 @@ function NeverLose:CreateWindow(Config)
 				end;
 			end);
 
-			Section.SetRender(Tab.Signal:GetValue());
-			Tab.Signal:Connect(Section.SetRender);
+			Section.SetRender(__HostSignal:GetValue());
+			__HostSignal:Connect(Section.SetRender);
 
 			return Section;
 		end;
+
+		function Tab:AddSubTabs(Items)
+			local BarHeight = 28;
+			local BarOffset = BarHeight + 4;
+			local SingleMode = (RightScroll == LeftScroll);
+
+			local SubTabs = {
+				Items = {},
+				Active = nil,
+			};
+
+			local BarFrame = Instance.new("Frame")
+			local BarCorner = Instance.new("UICorner")
+			local BarStroke = Instance.new("UIStroke")
+			local PillScroll = Instance.new("ScrollingFrame")
+			local PillLayout = Instance.new("UIListLayout")
+
+			BarFrame.Name = NeverLose.RandomString();
+			BarFrame.Parent = TabFrame
+			BarFrame.AnchorPoint = Vector2.new(0.5, 0)
+			BarFrame.BackgroundColor3 = Color3.fromRGB(20, 22, 27)
+			BarFrame.BackgroundTransparency = 0.500
+			BarFrame.BorderColor3 = Color3.fromRGB(0, 0, 0)
+			BarFrame.BorderSizePixel = 0
+			BarFrame.ClipsDescendants = true
+			BarFrame.Position = UDim2.new(0.5, 0, 0, 0)
+			BarFrame.Size = UDim2.new(1, -10, 0, BarHeight)
+			BarFrame.ZIndex = 8
+
+			BarCorner.CornerRadius = UDim.new(0, 10)
+			BarCorner.Parent = BarFrame
+
+			BarStroke.Transparency = 0.650
+			BarStroke.Color = Color3.fromRGB(45, 48, 58)
+			BarStroke.Parent = BarFrame
+
+			PillScroll.Name = NeverLose.RandomString();
+			PillScroll.Parent = BarFrame
+			PillScroll.Active = true
+			PillScroll.AnchorPoint = Vector2.new(0.5, 0.5)
+			PillScroll.BackgroundColor3 = Color3.fromRGB(255, 255, 255)
+			PillScroll.BackgroundTransparency = 1.000
+			PillScroll.BorderColor3 = Color3.fromRGB(0, 0, 0)
+			PillScroll.BorderSizePixel = 0
+			PillScroll.ClipsDescendants = true
+			PillScroll.Position = UDim2.new(0.5, 0, 0.5, 0)
+			PillScroll.Size = UDim2.new(1, -10, 1, -6)
+			PillScroll.CanvasSize = UDim2.fromOffset(0, 0)
+			PillScroll.ScrollBarThickness = 0
+			PillScroll.ScrollingDirection = Enum.ScrollingDirection.X
+			PillScroll.ZIndex = 8
+
+			PillLayout.Parent = PillScroll
+			PillLayout.FillDirection = Enum.FillDirection.Horizontal
+			PillLayout.HorizontalAlignment = Enum.HorizontalAlignment.Left
+			PillLayout.VerticalAlignment = Enum.VerticalAlignment.Center
+			PillLayout.SortOrder = Enum.SortOrder.LayoutOrder
+			PillLayout.Padding = UDim.new(0, 4)
+
+			NeverLose:AddSignal(PillLayout:GetPropertyChangedSignal('AbsoluteContentSize'):Connect(LPH_NO_VIRTUALIZE(function()
+				PillScroll.CanvasSize = UDim2.fromOffset(PillLayout.AbsoluteContentSize.X + 1 , 0);
+			end)))
+
+			NeverLose:AddSignal(PillScroll.InputChanged:Connect(LPH_NO_VIRTUALIZE(function(input)
+				if input.UserInputType == Enum.UserInputType.MouseWheel then
+					PillScroll.CanvasPosition = Vector2.new(PillScroll.CanvasPosition.X - (input.Position.Z * 45) , 0);
+				end;
+			end)))
+
+			LeftScroll.Position = UDim2.new(LeftScroll.Position.X.Scale , 0 , 0.5 , BarOffset / 2);
+			LeftScroll.Size = UDim2.new(LeftScroll.Size.X.Scale , 0 , 1 , -5 - BarOffset);
+
+			if not SingleMode then
+				RightScroll.Position = UDim2.new(RightScroll.Position.X.Scale , 0 , 0.5 , BarOffset / 2);
+				RightScroll.Size = UDim2.new(RightScroll.Size.X.Scale , 0 , 1 , -5 - BarOffset);
+			end;
+
+			SubTabs.Root = BarFrame;
+
+			SubTabs.SetRender = LPH_NO_VIRTUALIZE(function(value)
+				if value then
+					NeverLose.PlayAnimate(BarFrame , SlowyTween , {
+						BackgroundTransparency = 0.500
+					})
+
+					NeverLose.PlayAnimate(BarStroke , SlowyTween , {
+						Transparency = 0.650
+					})
+				else
+					NeverLose.PlayAnimate(BarFrame , SlowyTween , {
+						BackgroundTransparency = 1
+					})
+
+					NeverLose.PlayAnimate(BarStroke , SlowyTween , {
+						Transparency = 1
+					})
+				end;
+			end);
+
+			function SubTabs:Get(Query)
+				for i,v in next , SubTabs.Items do
+					if i == Query or v.Name == Query then
+						return v;
+					end;
+				end;
+
+				return nil;
+			end;
+
+			function SubTabs:GetActive()
+				return SubTabs.Active;
+			end;
+
+			function SubTabs:GetActiveName()
+				return (SubTabs.Active and SubTabs.Active.Name) or nil;
+			end;
+
+			function SubTabs:Select(Query)
+				local Target = nil;
+
+				if typeof(Query) == 'string' or typeof(Query) == 'number' then
+					Target = SubTabs:Get(Query);
+				else
+					Target = Query;
+				end;
+
+				if not Target then
+					return nil;
+				end;
+
+				local Previous = SubTabs.Active;
+
+				SubTabs.Active = Target;
+				Tab.__SubTabHost = Target;
+
+				for i,v in next , SubTabs.Items do
+					v.SetRender(Tab.Signal:GetValue());
+				end;
+
+				if Previous ~= nil and Previous ~= Target and Target.__Callback then
+					Target.__Callback(Target.Name);
+				end;
+
+				return Target;
+			end;
+
+			function SubTabs:Add(ItemConfig)
+				if typeof(ItemConfig) == 'string' then
+					ItemConfig = {
+						Name = ItemConfig
+					};
+				end;
+
+				ItemConfig = NeverLose:ProcessParams(ItemConfig , {
+					Name = "SubTab",
+					Icon = nil,
+					Default = false,
+					Callback = EmptyFunction,
+				});
+
+				local SubTab = {
+					Name = ItemConfig.Name,
+					Signal = NeverLose:CreateSignal(false),
+					__Callback = ItemConfig.Callback,
+				};
+
+				local Pill = Instance.new("Frame")
+				local PillCorner = Instance.new("UICorner")
+				local PillStroke = Instance.new("UIStroke")
+				local PillLabel = Instance.new("TextLabel")
+				local PillIcon = nil;
+
+				Pill.Name = NeverLose.RandomString();
+				Pill.Parent = PillScroll
+				Pill.BackgroundColor3 = Color3.fromRGB(25, 27, 33)
+				Pill.BackgroundTransparency = 0.500
+				Pill.BorderColor3 = Color3.fromRGB(0, 0, 0)
+				Pill.BorderSizePixel = 0
+				Pill.ClipsDescendants = true
+				Pill.Size = UDim2.new(0, 60, 0, 20)
+				Pill.ZIndex = 9
+				Pill.LayoutOrder = #SubTabs.Items + 1
+
+				PillCorner.CornerRadius = UDim.new(1, 0)
+				PillCorner.Parent = Pill
+
+				PillStroke.Transparency = 0.650
+				PillStroke.Color = Color3.fromRGB(45, 48, 58)
+				PillStroke.Parent = Pill
+
+				PillLabel.Name = NeverLose.RandomString();
+				PillLabel.Parent = Pill
+				PillLabel.AnchorPoint = Vector2.new(0, 0.5)
+				PillLabel.BackgroundColor3 = Color3.fromRGB(255, 255, 255)
+				PillLabel.BackgroundTransparency = 1.000
+				PillLabel.BorderColor3 = Color3.fromRGB(0, 0, 0)
+				PillLabel.BorderSizePixel = 0
+				PillLabel.Position = UDim2.new(0, 9, 0.5, 0)
+				PillLabel.Size = UDim2.new(0, 1, 0, 14)
+				PillLabel.ZIndex = 10
+				PillLabel.Font = Enum.Font.GothamMedium
+				PillLabel.Text = ItemConfig.Name
+				PillLabel.TextColor3 = Color3.fromRGB(255, 255, 255)
+				PillLabel.TextSize = 12.000
+				PillLabel.TextTransparency = 0.500
+				PillLabel.TextXAlignment = Enum.TextXAlignment.Left
+
+				if ItemConfig.Icon then
+					PillIcon = Instance.new("TextLabel")
+
+					PillIcon.Name = NeverLose.RandomString();
+					PillIcon.Parent = Pill
+					PillIcon.AnchorPoint = Vector2.new(0, 0.5)
+					PillIcon.BackgroundColor3 = Color3.fromRGB(255, 255, 255)
+					PillIcon.BackgroundTransparency = 1.000
+					PillIcon.BorderColor3 = Color3.fromRGB(0, 0, 0)
+					PillIcon.BorderSizePixel = 0
+					PillIcon.Position = UDim2.new(0, 8, 0.5, 0)
+					PillIcon.Size = UDim2.new(0, 14, 0, 14)
+					PillIcon.ZIndex = 10
+					PillIcon.FontFace = NeverLose:GetIconFont(ItemConfig.Icon)
+					PillIcon.Text = ItemConfig.Icon
+					PillIcon.TextColor3 = NeverLose.IconColor
+					PillIcon.TextSize = 13.000
+					PillIcon.TextTransparency = 0.500
+					PillIcon.TextWrapped = true
+
+					NeverLose:SetIconMode(PillIcon , ItemConfig.Icon);
+				end;
+
+				local UpdateSize = LPH_NO_VIRTUALIZE(function(Instant)
+					local size = TextService:GetTextSize(PillLabel.Text , PillLabel.TextSize , PillLabel.Font , Vector2.new(math.huge , math.huge));
+					local iconspace = (PillIcon and 18) or 0;
+
+					PillLabel.Position = UDim2.new(0 , 9 + iconspace , 0.5 , 0);
+					PillLabel.Size = UDim2.new(0 , size.X + 2 , 0 , 14);
+
+					if Instant then
+						Pill.Size = UDim2.new(0 , size.X + 20 + iconspace , 0 , 20);
+
+						return;
+					end;
+
+					NeverLose.PlayAnimate(Pill , SlowyTween , {
+						Size = UDim2.new(0 , size.X + 20 + iconspace , 0 , 20)
+					})
+				end);
+
+				local Page = Instance.new("Frame")
+				local PageLeft = Instance.new("ScrollingFrame")
+				local PageLeftLayout = Instance.new("UIListLayout")
+				local PageRight = Instance.new("ScrollingFrame")
+				local PageRightLayout = Instance.new("UIListLayout")
+
+				Page.Name = NeverLose.RandomString();
+				Page.Parent = TabFrame
+				Page.BackgroundColor3 = Color3.fromRGB(255, 255, 255)
+				Page.BackgroundTransparency = 1.000
+				Page.BorderColor3 = Color3.fromRGB(0, 0, 0)
+				Page.BorderSizePixel = 0
+				Page.Position = UDim2.new(0, 0, 0, BarOffset)
+				Page.Size = UDim2.new(1, 0, 1, -BarOffset)
+				Page.ZIndex = 5
+				Page.Visible = false
+
+				PageLeft.Name = NeverLose.RandomString();
+				PageLeft.Parent = Page
+				PageLeft.Active = true
+				PageLeft.AnchorPoint = Vector2.new(0.5, 0.5)
+				PageLeft.BackgroundColor3 = Color3.fromRGB(255, 255, 255)
+				PageLeft.BackgroundTransparency = 1.000
+				PageLeft.BorderColor3 = Color3.fromRGB(0, 0, 0)
+				PageLeft.BorderSizePixel = 0
+				PageLeft.ClipsDescendants = false
+				PageLeft.Position = UDim2.new(0.25, 0, 0.5, 0)
+				PageLeft.Size = UDim2.new(0.5, 0, 1, -5)
+				PageLeft.ScrollBarThickness = 0
+
+				PageLeftLayout.Parent = PageLeft
+				PageLeftLayout.HorizontalAlignment = Enum.HorizontalAlignment.Right
+				PageLeftLayout.SortOrder = Enum.SortOrder.LayoutOrder
+				PageLeftLayout.Padding = UDim.new(0, 5)
+
+				NeverLose:AddSignal(PageLeftLayout:GetPropertyChangedSignal('AbsoluteContentSize'):Connect(LPH_NO_VIRTUALIZE(function()
+					PageLeft.CanvasSize = UDim2.fromOffset(0,PageLeftLayout.AbsoluteContentSize.Y + 1)
+				end)))
+
+				PageRight.Name = NeverLose.RandomString();
+				PageRight.Parent = Page
+				PageRight.Active = true
+				PageRight.AnchorPoint = Vector2.new(0.5, 0.5)
+				PageRight.BackgroundColor3 = Color3.fromRGB(255, 255, 255)
+				PageRight.BackgroundTransparency = 1.000
+				PageRight.BorderColor3 = Color3.fromRGB(0, 0, 0)
+				PageRight.BorderSizePixel = 0
+				PageRight.ClipsDescendants = false
+				PageRight.Position = UDim2.new(0.75, 0, 0.5, 0)
+				PageRight.Size = UDim2.new(0.5, 0, 1, -5)
+				PageRight.ScrollBarThickness = 0
+
+				PageRightLayout.Parent = PageRight
+				PageRightLayout.SortOrder = Enum.SortOrder.LayoutOrder
+				PageRightLayout.Padding = UDim.new(0, 5)
+
+				if SingleMode then
+					PageRightLayout:Destroy();
+					PageRight:Destroy();
+
+					PageRight = PageLeft;
+					PageRightLayout = PageLeftLayout;
+
+					PageLeft.Size = UDim2.new(1, 0, 1, -5);
+					PageLeft.Position = UDim2.new(0.5, 0, 0.5, 0);
+				else
+					NeverLose:AddSignal(PageRightLayout:GetPropertyChangedSignal('AbsoluteContentSize'):Connect(LPH_NO_VIRTUALIZE(function()
+						PageRight.CanvasSize = UDim2.fromOffset(0,PageRightLayout.AbsoluteContentSize.Y + 1)
+					end)))
+				end;
+
+				SubTab.Root = Pill;
+				SubTab.Page = Page;
+				SubTab.LeftScroll = PageLeft;
+				SubTab.RightScroll = PageRight;
+
+				local HideToken = 0;
+
+				local ApplyState = LPH_NO_VIRTUALIZE(function(TabVisible)
+					if TabVisible == nil then
+						TabVisible = Tab.Signal:GetValue();
+					end;
+
+					local IsActive = (SubTabs.Active == SubTab);
+					local Visible = (TabVisible and IsActive) and true or false;
+
+					if not TabVisible then
+						NeverLose.PlayAnimate(Pill , SlowyTween , {
+							BackgroundTransparency = 1
+						})
+
+						NeverLose.PlayAnimate(PillStroke , SlowyTween , {
+							Transparency = 1
+						})
+
+						NeverLose.PlayAnimate(PillLabel , SlowyTween , {
+							TextTransparency = 1
+						})
+
+						if PillIcon then
+							NeverLose.PlayAnimate(PillIcon , SlowyTween , {
+								TextTransparency = 1
+							})
+						end;
+					elseif IsActive then
+						NeverLose.PlayAnimate(Pill , SlowyTween , {
+							BackgroundColor3 = NeverLose.AccentColor,
+							BackgroundTransparency = 0.650
+						})
+
+						NeverLose.PlayAnimate(PillStroke , SlowyTween , {
+							Color = NeverLose.AccentColor,
+							Transparency = 0.350
+						})
+
+						NeverLose.PlayAnimate(PillLabel , SlowyTween , {
+							TextColor3 = Color3.fromRGB(255, 255, 255),
+							TextTransparency = 0
+						})
+
+						if PillIcon then
+							NeverLose.PlayAnimate(PillIcon , SlowyTween , {
+								TextTransparency = 0
+							})
+						end;
+					else
+						NeverLose.PlayAnimate(Pill , SlowyTween , {
+							BackgroundColor3 = Color3.fromRGB(25, 27, 33),
+							BackgroundTransparency = 0.500
+						})
+
+						NeverLose.PlayAnimate(PillStroke , SlowyTween , {
+							Color = Color3.fromRGB(45, 48, 58),
+							Transparency = 0.650
+						})
+
+						NeverLose.PlayAnimate(PillLabel , SlowyTween , {
+							TextColor3 = Color3.fromRGB(255, 255, 255),
+							TextTransparency = 0.500
+						})
+
+						if PillIcon then
+							NeverLose.PlayAnimate(PillIcon , SlowyTween , {
+								TextTransparency = 0.500
+							})
+						end;
+					end;
+
+					SubTab.Signal:SetValue(Visible);
+
+					HideToken = HideToken + 1;
+
+					if Visible then
+						Page.Visible = true;
+					else
+						local Token = HideToken;
+
+						task.delay(0.25 , LPH_NO_VIRTUALIZE(function()
+							if Token ~= HideToken then
+								return;
+							end;
+
+							if Tab.Signal:GetValue() and SubTabs.Active == SubTab then
+								return;
+							end;
+
+							Page.Visible = false;
+						end));
+					end;
+				end);
+
+				SubTab.SetRender = LPH_NO_VIRTUALIZE(function(value)
+					ApplyState(value);
+				end);
+
+				function SubTab:Select()
+					return SubTabs:Select(SubTab);
+				end;
+
+				function SubTab:IsActive()
+					return SubTabs.Active == SubTab;
+				end;
+
+				function SubTab:AddSection(SectionConfig)
+					local Previous = Tab.__SubTabHost;
+
+					Tab.__SubTabHost = SubTab;
+
+					local ok , result = pcall(Tab.AddSection , Tab , SectionConfig);
+
+					Tab.__SubTabHost = Previous;
+
+					if not ok then
+						error(result , 0);
+					end;
+
+					return result;
+				end;
+
+				function SubTab:SetText(text)
+					SubTab.Name = text or SubTab.Name;
+					PillLabel.Text = SubTab.Name;
+
+					UpdateSize();
+				end;
+
+				function SubTab:SetIcon(icon)
+					if not PillIcon or not icon then
+						return;
+					end;
+
+					NeverLose:SetIconMode(PillIcon , icon);
+				end;
+
+				function SubTab:SetCallback(f)
+					SubTab.__Callback = f or EmptyFunction;
+				end;
+
+				local over = NeverLose:CreateInput(Pill , LPH_NO_VIRTUALIZE(function()
+					SubTabs:Select(SubTab);
+				end));
+
+				NeverLose:AddSignal(over.MouseEnter:Connect(LPH_NO_VIRTUALIZE(function()
+					if SubTabs.Active == SubTab or not Tab.Signal:GetValue() then
+						return;
+					end;
+
+					NeverLose.PlayAnimate(Pill , SlowyTween , {
+						BackgroundTransparency = 0.350
+					})
+
+					NeverLose.PlayAnimate(PillLabel , SlowyTween , {
+						TextTransparency = 0.200
+					})
+				end)))
+
+				NeverLose:AddSignal(over.MouseLeave:Connect(LPH_NO_VIRTUALIZE(function()
+					if SubTabs.Active == SubTab or not Tab.Signal:GetValue() then
+						return;
+					end;
+
+					NeverLose.PlayAnimate(Pill , SlowyTween , {
+						BackgroundTransparency = 0.500
+					})
+
+					NeverLose.PlayAnimate(PillLabel , SlowyTween , {
+						TextTransparency = 0.500
+					})
+				end)))
+
+				table.insert(SubTabs.Items , SubTab);
+
+				UpdateSize(true);
+
+				Tab.Signal:Connect(SubTab.SetRender);
+
+				if ItemConfig.Default or #SubTabs.Items == 1 then
+					SubTabs:Select(SubTab);
+				else
+					SubTab.SetRender(Tab.Signal:GetValue());
+				end;
+
+				return SubTab;
+			end;
+
+			SubTabs.SetRender(Tab.Signal:GetValue());
+			Tab.Signal:Connect(SubTabs.SetRender);
+
+			if typeof(Items) == 'table' then
+				for i = 1 , #Items do
+					SubTabs:Add(Items[i]);
+				end;
+			end;
+
+			Tab.SubTabs = SubTabs;
+
+			return SubTabs;
+		end;
+
 
 		return Tab;
 	end;
