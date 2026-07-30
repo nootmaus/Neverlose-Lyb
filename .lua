@@ -1,4 +1,11 @@
---edited by mausdys
+--[[
+                          Neverlose.cc UI Library
+    Author: 4lpaca
+	License: MIT
+    Discord: https://arceney.win/discord
+    Other-Projects: https://4lpaca.win
+]]
+
 do
 	local Constant = 'L'..'P'..'H'..'_NO_VIRTUALIZE';
 	getfenv()[Constant] = getfenv()[Constant] or function(f) return f end;
@@ -195,6 +202,15 @@ NeverLose.AccentColor = Color3.fromRGB(78, 127, 252);
 NeverLose.MainColor = Color3.fromRGB(8, 8, 13);
 NeverLose.RegisiteryColor = {};
 NeverLose.NameRegisitry = {};
+-- [PULSE] Карта секций: SectionHandler -> {Frame , Handler , Tab , SubTab}. Нужна поиску:
+-- по ней он понимает, на какой вкладке/под-вкладке лежит найденная строка и какие секции
+-- остались без совпадений.
+NeverLose.SectionRegisitry = {};
+-- [PULSE] Мгновенный режим анимаций (см. NeverLose.PlayAnimate). Работает не глобально, а
+-- только для поддеревьев из InstantRoots — например для TabFrame уходящей вкладки.
+NeverLose.InstantAnimate = false;
+NeverLose.InstantRoots = {};
+NeverLose.__InstantDepth = 0;
 NeverLose.IsMosueOverOtherFrame = false;
 NeverLose.GlobalLogo = "rbxassetid://120358385035996";
 NeverLose.ImageColorMapping = "rbxassetid://4155801252";
@@ -247,6 +263,38 @@ function NeverLose:AddQuery(ItemRoot: Frame , Name : string)
 		Root = ItemRoot,
 		Idx = Name,
 	});
+end;
+
+-- [PULSE] Begin/EndInstantAnimate помечают поддерево, внутри которого PlayAnimate пишет
+-- свойства напрямую, без TweenService:Create. Сброс идёт через task.defer, потому что при
+-- Workspace.SignalBehavior = Deferred BindableEvent вызывает обработчики уже ПОСЛЕ возврата
+-- из Signal:SetValue, и флаг обязан дожить до них.
+function NeverLose:BeginInstantAnimate(Root)
+	if not Root then
+		return;
+	end;
+
+	NeverLose.InstantRoots[Root] = true;
+	NeverLose.__InstantDepth = NeverLose.__InstantDepth + 1;
+	NeverLose.InstantAnimate = true;
+end;
+
+function NeverLose:EndInstantAnimate(Root)
+	if not Root then
+		return;
+	end;
+
+	task.defer(LPH_NO_VIRTUALIZE(function()
+		NeverLose.__InstantDepth = NeverLose.__InstantDepth - 1;
+		NeverLose.InstantRoots[Root] = nil;
+
+		if NeverLose.__InstantDepth <= 0 then
+			NeverLose.__InstantDepth = 0;
+			NeverLose.InstantAnimate = false;
+
+			table.clear(NeverLose.InstantRoots);
+		end;
+	end));
 end;
 
 function Encryption.new(data: string)
@@ -909,8 +957,63 @@ NeverLose.CreateInput = LPH_NO_VIRTUALIZE(function(self , Frame , Callback)
 	return Button;
 end);
 
+-- [PULSE] Кэш «куда мы уже ведём это свойство». Ключи слабые, поэтому удалённые инстансы
+-- уходят из кэша вместе с собой.
+local AnimateTargets = setmetatable({} , {__mode = 'k'});
+local DefaultTweenInfo = TweenInfo.new(0.25);
+
+NeverLose.IsInstantTarget = LPH_NO_VIRTUALIZE(function(Self)
+	if not NeverLose.InstantAnimate then
+		return false;
+	end;
+
+	for Root in next , NeverLose.InstantRoots do
+		if Self == Root or Self:IsDescendantOf(Root) then
+			return true;
+		end;
+	end;
+
+	return false;
+end);
+
+-- [PULSE] БЫСТРЫЙ ПУТЬ. Раньше каждый вызов безусловно делал TweenService:Create + Play:
+-- смена вкладки с 30+ строками = сотни твинов в один кадр, это и были мини-фризы.
+-- Теперь:
+--  1) если свойство уже стоит на нужном значении И мы уже ведём его именно туда — твин
+--     не создаётся вовсе (условие двойное: если твин ещё летит, Self[Key] ~= Value, и мы
+--     честно перезапускаем анимацию, поэтому ховеры не залипают);
+--  2) для помеченного поддерева (скрываемая вкладка) свойства пишутся напрямую;
+--  3) TweenInfo по умолчанию переиспользуется, а не создаётся на каждый вызов.
 NeverLose.PlayAnimate = LPH_NO_VIRTUALIZE(function(Self , Info , Property)
-	local Tween = TweenService:Create(Self , Info or TweenInfo.new(0.25) , Property);
+	local Memo = AnimateTargets[Self];
+	local Changed = false;
+
+	if not Memo then
+		Memo = {};
+		AnimateTargets[Self] = Memo;
+	end;
+
+	for Key , Value in next , Property do
+		if Memo[Key] ~= Value or Self[Key] ~= Value then
+			Changed = true;
+		end;
+
+		Memo[Key] = Value;
+	end;
+
+	if not Changed then
+		return nil;
+	end;
+
+	if NeverLose.IsInstantTarget(Self) then
+		for Key , Value in next , Property do
+			Self[Key] = Value;
+		end;
+
+		return nil;
+	end;
+
+	local Tween = TweenService:Create(Self , Info or DefaultTweenInfo , Property);
 
 	Tween:Play();
 
@@ -3989,6 +4092,33 @@ function NeverLose:RegisiterItem(Frame: Frame , Signel)
 			return "";
 		end);
 
+		-- [PULSE] раскладка строки: ник забирает всё свободное место, подпись — по факту
+		-- ширины текста (кап 40% строки). Раньше было -(125 + RightInset) и 85px под подпись,
+		-- из-за чего при списке ~230px ники резались на 8-10 символах.
+		local LayoutRow = LPH_NO_VIRTUALIZE(function(Row , SubText)
+			SubText = SubText or "";
+
+			local RowWidth = math.floor(ListScroll.AbsoluteSize.X);
+
+			if RowWidth < 140 then
+				RowWidth = 140;
+			end;
+
+			local SubWidth = 0;
+
+			if SubText ~= "" then
+				local Measured = TextService:GetTextSize(SubText , Row.SubLabel.TextSize , Row.SubLabel.Font , Vector2.new(math.huge , math.huge));
+
+				SubWidth = math.min(math.ceil(Measured.X) + 2 , math.floor(RowWidth * 0.400));
+			end;
+
+			local Gap = (SubWidth > 0 and 8) or 0;
+
+			Row.SubLabel.Text = SubText;
+			Row.SubLabel.Size = UDim2.new(0 , SubWidth , 0 , 14);
+			Row.NameLabel.Size = UDim2.new(1 , -(35 + RightInset + SubWidth + Gap) , 0 , 15);
+		end);
+
 		IsSelected = LPH_NO_VIRTUALIZE(function(Player)
 			if not Player then
 				return false;
@@ -4054,8 +4184,13 @@ function NeverLose:RegisiterItem(Frame: Frame , Signel)
 				Transparency = (IsActive and 0.350) or (Row.Hovered and 0.750) or 1
 			});
 
+			-- [PULSE] АВАТАРКА ПОКАЗЫВАЕТСЯ СРАЗУ. Показ был завязан на Row.Loaded, который
+			-- ставился только в обработчике GetPropertyChangedSignal('IsLoaded') — а для
+			-- rbxthumb:// это событие не приходит (IsLoaded read-only и меняется без сигнала).
+			-- Картинка так и оставалась полностью прозрачной: юзер видел лишь серый кружок.
+			-- Теперь кружок с глифом — просто фон ПОД картинкой, пока та подгружается.
 			NeverLose.PlayAnimate(Row.Holder , Info , {
-				BackgroundTransparency = (Row.Loaded and 1) or 0.350
+				BackgroundTransparency = 0.350
 			});
 
 			NeverLose.PlayAnimate(Row.Icon , Info , {
@@ -4063,7 +4198,7 @@ function NeverLose:RegisiterItem(Frame: Frame , Signel)
 			});
 
 			NeverLose.PlayAnimate(Row.Image , Info , {
-				ImageTransparency = (Row.Loaded and 0) or 1
+				ImageTransparency = 0
 			});
 
 			NeverLose.PlayAnimate(Row.NameLabel , Info , {
@@ -4194,7 +4329,7 @@ function NeverLose:RegisiterItem(Frame: Frame , Signel)
 			NameLabel.BorderColor3 = Color3.fromRGB(0, 0, 0)
 			NameLabel.BorderSizePixel = 0
 			NameLabel.Position = UDim2.new(0, 35, 0.5, 0)
-			NameLabel.Size = UDim2.new(1, -(125 + RightInset), 0, 15)
+			NameLabel.Size = UDim2.new(1, -(35 + RightInset), 0, 15)
 			NameLabel.ZIndex = LayerIndex + 11
 			NameLabel.Font = Enum.Font.GothamMedium
 			NameLabel.Text = ""
@@ -4212,7 +4347,7 @@ function NeverLose:RegisiterItem(Frame: Frame , Signel)
 			SubLabel.BorderColor3 = Color3.fromRGB(0, 0, 0)
 			SubLabel.BorderSizePixel = 0
 			SubLabel.Position = UDim2.new(1, -RightInset, 0.5, 0)
-			SubLabel.Size = UDim2.new(0, 85, 0, 14)
+			SubLabel.Size = UDim2.new(0, 0, 0, 14)
 			SubLabel.ZIndex = LayerIndex + 11
 			SubLabel.Font = Enum.Font.GothamMedium
 			SubLabel.Text = ""
@@ -4320,13 +4455,29 @@ function NeverLose:RegisiterItem(Frame: Frame , Signel)
 		local SetRowPlayer = LPH_NO_VIRTUALIZE(function(Row , Player)
 			Row.Player = Player;
 			Row.NameLabel.Text = Player.Name;
-			Row.SubLabel.Text = GetSubText(Player);
+
+			-- [PULSE] ширину ника и подписи считает LayoutRow, а не фиксированные 125/85px
+			LayoutRow(Row , GetSubText(Player));
 
 			if Row.UserId ~= Player.UserId then
 				Row.UserId = Player.UserId;
 				Row.Loaded = false;
-				Row.Image.ImageTransparency = 1;
+				-- [PULSE] прозрачность НЕ сбрасываем в 1: показ больше не ждёт IsLoaded
 				Row.Image.Image = "rbxthumb://type=AvatarHeadShot&id=" .. tostring(Player.UserId) .. "&w=48&h=48";
+				Row.Image.ImageTransparency = (Rendered and 0) or 1;
+
+				local Token = Player.UserId;
+
+				-- [PULSE] сигнал IsLoaded для rbxthumb может не прийти — глиф-заглушку гасим сами
+				task.delay(0.400 , LPH_NO_VIRTUALIZE(function()
+					if Row.UserId ~= Token or Row.Loaded then
+						return;
+					end;
+
+					Row.Loaded = true;
+
+					ApplyRowVisual(Row , true);
+				end));
 			end;
 
 			if Row.Image.IsLoaded then
@@ -4516,6 +4667,32 @@ function NeverLose:RegisiterItem(Frame: Frame , Signel)
 			return PlayerList;
 		end;
 
+		function PlayerList:RefreshSubText()
+			for i = 1 , #Rows do
+				local Row = Rows[i];
+
+				if Row.Player then
+					local Text = GetSubText(Row.Player);
+
+					if Text ~= Row.SubLabel.Text then
+						LayoutRow(Row , Text);
+
+						NeverLose.PlayAnimate(Row.SubLabel , SlowyTween , {
+							TextTransparency = ((Text == "" or not Rendered) and 1) or 0.550
+						});
+					end;
+				end;
+			end;
+
+			return PlayerList;
+		end;
+
+		function PlayerList:SetSubText(Callback)
+			Config.SubText = Callback;
+
+			return PlayerList:RefreshSubText();
+		end;
+
 		function PlayerList:GetSelected()
 			if Config.MultiSelect then
 				local Copy = {};
@@ -4658,6 +4835,11 @@ function NeverLose:CreateWindow(Config)
 	local SearchFrame = Instance.new("Frame")
 	local SearchIcon = Instance.new("TextLabel")
 	local SearchBox = Instance.new("TextBox")
+	-- [PULSE] кнопка закрытия меню рядом с поиском
+	local CloseFrame = Instance.new("Frame")
+	local CloseCorner = Instance.new("UICorner")
+	local CloseStroke = Instance.new("UIStroke")
+	local CloseIcon = Instance.new("TextLabel")
 	local TabContainer = Instance.new("Frame")
 
 	WindowFrame.Name = NeverLose.RandomString();
@@ -4792,6 +4974,15 @@ function NeverLose:CreateWindow(Config)
 				TextTransparency = 0.350
 			})
 
+			-- [PULSE] крестик проявляется вместе с остальной шапкой
+			NeverLose.PlayAnimate(CloseIcon , SlowyTween , {
+				TextTransparency = 0.350
+			})
+
+			NeverLose.PlayAnimate(CloseStroke , SlowyTween , {
+				Transparency = 0.650
+			})
+
 			Window.Shadow:Render(true);
 		else
 
@@ -4878,6 +5069,22 @@ function NeverLose:CreateWindow(Config)
 
 			NeverLose.PlayAnimate(SearchBox , SlowyTween , {
 				TextTransparency = 1
+			})
+
+			-- [PULSE] гасим крестик и снимаем возможную красную подсветку ховера
+			NeverLose.PlayAnimate(CloseIcon , SlowyTween , {
+				TextColor3 = Color3.fromRGB(255, 255, 255),
+				TextTransparency = 1
+			})
+
+			NeverLose.PlayAnimate(CloseStroke , SlowyTween , {
+				Color = Color3.fromRGB(45, 48, 58),
+				Transparency = 1
+			})
+
+			NeverLose.PlayAnimate(CloseFrame , SlowyTween , {
+				BackgroundColor3 = Color3.fromRGB(25, 27, 33),
+				BackgroundTransparency = 1
 			})
 
 			Window.Shadow:Render(false);
@@ -5233,7 +5440,8 @@ function NeverLose:CreateWindow(Config)
 	SearchFrame.BorderColor3 = Color3.fromRGB(0, 0, 0)
 	SearchFrame.BorderSizePixel = 0
 	SearchFrame.ClipsDescendants = true
-	SearchFrame.Position = UDim2.new(1, -10, 0.5, 0)
+	-- [PULSE] сдвинуто влево на ширину кнопки закрытия (30 + 5 отступа)
+	SearchFrame.Position = UDim2.new(1, -45, 0.5, 0)
 	SearchFrame.Size = UDim2.new(0, 30, 0, 30)
 	SearchFrame.ZIndex = 12
 
@@ -5273,6 +5481,108 @@ function NeverLose:CreateWindow(Config)
 	SearchBox.TextTransparency = 1
 	SearchBox.TextXAlignment = Enum.TextXAlignment.Left
 
+	-- [PULSE] КНОПКА ЗАКРЫТИЯ МЕНЮ. Её вообще не было: окно скрывалось только кейбиндом.
+	CloseFrame.Name = NeverLose.RandomString();
+	CloseFrame.Parent = RightHeader
+	CloseFrame.AnchorPoint = Vector2.new(1, 0.5)
+	CloseFrame.BackgroundColor3 = Color3.fromRGB(25, 27, 33)
+	CloseFrame.BackgroundTransparency = 1.000
+	CloseFrame.BorderColor3 = Color3.fromRGB(0, 0, 0)
+	CloseFrame.BorderSizePixel = 0
+	CloseFrame.ClipsDescendants = true
+	CloseFrame.Position = UDim2.new(1, -10, 0.5, 0)
+	CloseFrame.Size = UDim2.new(0, 30, 0, 30)
+	CloseFrame.ZIndex = 12
+
+	CloseCorner.CornerRadius = UDim.new(0, 10)
+	CloseCorner.Parent = CloseFrame
+
+	CloseStroke.Transparency = 1
+	CloseStroke.Color = Color3.fromRGB(45, 48, 58)
+	CloseStroke.Parent = CloseFrame
+
+	CloseIcon.Name = NeverLose.RandomString();
+	CloseIcon.Parent = CloseFrame
+	CloseIcon.AnchorPoint = Vector2.new(0.5, 0.5)
+	CloseIcon.BackgroundColor3 = Color3.fromRGB(255, 255, 255)
+	CloseIcon.BackgroundTransparency = 1.000
+	CloseIcon.BorderColor3 = Color3.fromRGB(0, 0, 0)
+	CloseIcon.BorderSizePixel = 0
+	CloseIcon.Position = UDim2.new(0.5, 0, 0.5, 0)
+	CloseIcon.Size = UDim2.new(0, 25, 0, 25)
+	CloseIcon.ZIndex = 13
+	CloseIcon.FontFace = NeverLose.BuiltInBold
+	CloseIcon.Text = "xmark"
+	CloseIcon.TextColor3 = Color3.fromRGB(255, 255, 255)
+	CloseIcon.TextSize = 14.000
+	CloseIcon.TextTransparency = 1
+	CloseIcon.TextWrapped = true
+
+	do
+		local CloseColor = Color3.fromRGB(232, 76, 76);
+
+		-- [PULSE] страховка: BuilderIcons собирает иконку из лигатуры имени. Если в шрифте
+		-- нет глифа "xmark", лигатура не сработает и в шапке будут видны буквы — ширина
+		-- текста тогда сильно больше одной иконки, и мы падаем на обычный крестик Gotham.
+		task.defer(LPH_NO_VIRTUALIZE(function()
+			if CloseIcon.TextBounds.X <= CloseIcon.TextSize * 1.6 then
+				return;
+			end;
+
+			CloseIcon.Font = Enum.Font.GothamMedium;
+			CloseIcon.Text = "×";
+			CloseIcon.TextSize = 18.000;
+		end));
+
+		-- закрываем ровно так же, как Window:ToggleInterface — через Window.Signal, иначе
+		-- содержимое вкладок останется висеть на экране.
+		local CloseInput = NeverLose:CreateInput(CloseFrame , LPH_NO_VIRTUALIZE(function()
+			if not Window.Signal:GetValue() then
+				return;
+			end;
+
+			Window:ToggleInterface();
+		end));
+
+		NeverLose:AddSignal(CloseInput.MouseEnter:Connect(LPH_NO_VIRTUALIZE(function()
+			if not Window.Signal:GetValue() then
+				return;
+			end;
+
+			NeverLose.PlayAnimate(CloseFrame , SlowyTween , {
+				BackgroundColor3 = CloseColor,
+				BackgroundTransparency = 0.650
+			})
+
+			NeverLose.PlayAnimate(CloseStroke , SlowyTween , {
+				Color = CloseColor,
+				Transparency = 0.350
+			})
+
+			NeverLose.PlayAnimate(CloseIcon , SlowyTween , {
+				TextColor3 = CloseColor,
+				TextTransparency = 0
+			})
+		end)));
+
+		NeverLose:AddSignal(CloseInput.MouseLeave:Connect(LPH_NO_VIRTUALIZE(function()
+			NeverLose.PlayAnimate(CloseFrame , SlowyTween , {
+				BackgroundColor3 = Color3.fromRGB(25, 27, 33),
+				BackgroundTransparency = 1
+			})
+
+			NeverLose.PlayAnimate(CloseStroke , SlowyTween , {
+				Color = Color3.fromRGB(45, 48, 58),
+				Transparency = (Window.Signal:GetValue() and 0.650) or 1
+			})
+
+			NeverLose.PlayAnimate(CloseIcon , SlowyTween , {
+				TextColor3 = Color3.fromRGB(255, 255, 255),
+				TextTransparency = (Window.Signal:GetValue() and 0.350) or 1
+			})
+		end)));
+	end;
+
 	TabContainer.Name = NeverLose.RandomString();
 	TabContainer.Parent = RightMenuFrame
 	TabContainer.BackgroundColor3 = Color3.fromRGB(255, 255, 255)
@@ -5290,8 +5600,13 @@ function NeverLose:CreateWindow(Config)
 			Window.Searching = not Window.Searching;
 
 			if Window.Searching then
+				-- [PULSE] ширина развёрнутого поиска считается от шапки: слева блок
+				-- конфигов (~125), справа крестик (30 + 10 отступа) и 5 зазора. Без этого
+				-- на маленьком скейле окна поиск наезжал бы на блок конфигов.
+				local Room = math.floor(RightHeader.AbsoluteSize.X - 125 - 45 - 5);
+
 				NeverLose.PlayAnimate(SearchFrame , VSlowTween , {
-					Size = UDim2.new(0, 220, 0, 30)
+					Size = UDim2.new(0, math.clamp(Room , 120 , 220), 0, 30)
 				})
 
 				NeverLose.PlayAnimate(SearchIcon , SlowyTween , {
@@ -5322,33 +5637,158 @@ function NeverLose:CreateWindow(Config)
 		local last_thread;
 		local max_time = 0.2;
 
-		NeverLose:AddSignal(SearchBox:GetPropertyChangedSignal('Text'):Connect(LPH_NO_VIRTUALIZE(function()
-			if not SearchBox.Text:byte() then
-				for i,v in next , NeverLose.NameRegisitry do
-					v.Root.Visible = true;
-				end;
+		-- [PULSE] ПОИСК ПЕРЕПИСАН. Что было не так:
+		--  * найденный элемент мог лежать на другой вкладке — её никто не переключал, юзер
+		--    видел пустоту;
+		--  * сброс поиска ставил Visible = true ВСЕМ записям реестра, включая строки
+		--    попапов (CreateOptionWindow) и строки, спрятанные самим кодом через SetVisible,
+		--    поэтому после поиска состояние не совпадало с исходным;
+		--  * секции без совпадений оставались пустыми рамками.
+		-- Теперь: исходные Visible снимаются снапшотом при первом непустом запросе и
+		-- возвращаются дословно при очистке поля; трогаются только строки, лежащие внутри
+		-- зарегистрированных секций (NeverLose.SectionRegisitry). Тумблеры/слайдеры/
+		-- дропдауны своего имени в реестре не имеют — они живут внутри строки AddLabel и
+		-- ищутся по её подписи, это ожидаемо.
+		local SearchActive = false;
+		local SavedRows = {};
+		local SavedSections = {};
 
-				return;	
+		local SaveSearchState = LPH_NO_VIRTUALIZE(function()
+			if SearchActive then
+				return;
 			end;
 
-			wati_for_finish = tick();
+			SearchActive = true;
 
+			table.clear(SavedRows);
+			table.clear(SavedSections);
+
+			for i = 1 , #NeverLose.NameRegisitry do
+				local Entry = NeverLose.NameRegisitry[i];
+				local Root = Entry.Root;
+
+				if Root and Root.Parent and NeverLose.SectionRegisitry[Root.Parent] then
+					SavedRows[Root] = Root.Visible;
+				end;
+			end;
+
+			for Handler , Record in next , NeverLose.SectionRegisitry do
+				if Record.Frame and Record.Frame.Parent then
+					SavedSections[Record.Frame] = Record.Frame.Visible;
+				end;
+			end;
+		end);
+
+		local RestoreSearchState = LPH_NO_VIRTUALIZE(function()
+			if not SearchActive then
+				return;
+			end;
+
+			SearchActive = false;
+
+			for Root , Visible in next , SavedRows do
+				if Root.Parent then
+					Root.Visible = Visible;
+				end;
+			end;
+
+			for SectionFrame , Visible in next , SavedSections do
+				if SectionFrame.Parent then
+					SectionFrame.Visible = Visible;
+				end;
+			end;
+
+			table.clear(SavedRows);
+			table.clear(SavedSections);
+		end);
+
+		local RunSearch = LPH_NO_VIRTUALIZE(function(Text)
+			local Query = string.lower(Text);
+
+			SaveSearchState();
+
+			local Matched = {};
+			local First = nil;
+			local SameTab = nil;
+			local AlreadyVisible = false;
+			local Current = Window.Tabs[Window.CurrentTab];
+
+			for i = 1 , #NeverLose.NameRegisitry do
+				local Entry = NeverLose.NameRegisitry[i];
+				local Root = Entry.Root;
+				local Record = (Root and Root.Parent and NeverLose.SectionRegisitry[Root.Parent]) or nil;
+
+				if Record then
+					local Hit = (string.find(string.lower(tostring(Entry.Idx)) , Query , 1 , true) and true) or false;
+
+					Root.Visible = Hit;
+
+					if Hit then
+						Matched[Record] = true;
+
+						if not First then
+							First = Record;
+						end;
+
+						if Record.Tab == Current then
+							if not SameTab then
+								SameTab = Record;
+							end;
+
+							if Record.SubTab == nil or Record.SubTab:IsActive() then
+								AlreadyVisible = true;
+							end;
+						end;
+					end;
+				end;
+			end;
+
+			for Handler , Record in next , NeverLose.SectionRegisitry do
+				if Record.Frame and Record.Frame.Parent then
+					Record.Frame.Visible = (Matched[Record] and true) or false;
+				end;
+			end;
+
+			-- прыгаем на вкладку/под-вкладку с совпадением, но только если на текущей
+			-- вкладке показывать уже нечего — иначе меню дёргалось бы на каждой букве
+			if not AlreadyVisible then
+				local Target = SameTab or First;
+
+				if Target then
+					if Target.Tab and Target.Tab.Select then
+						Target.Tab.Select();
+					end;
+
+					if Target.SubTab and Target.SubTab.Select then
+						Target.SubTab:Select();
+					end;
+				end;
+			end;
+		end);
+
+		Window.ResetSearch = RestoreSearchState;
+
+		NeverLose:AddSignal(SearchBox:GetPropertyChangedSignal('Text'):Connect(LPH_NO_VIRTUALIZE(function()
 			if last_thread then
 				task.cancel(last_thread);
 				last_thread = nil;
 			end;
 
-			last_thread = task.delay(max_time,function()
-				if SearchBox.Text:byte() and (tick() - wati_for_finish) > max_time then
-					for i,v in next , NeverLose.NameRegisitry do
-						if string.find(string.lower(v.Idx) , string.lower(SearchBox.Text), 1, true) then
-							v.Root.Visible = true;
-						else
-							v.Root.Visible = false;
-						end;
-					end;
+			if not SearchBox.Text:byte() then
+				RestoreSearchState();
+
+				return;
+			end;
+
+			wati_for_finish = tick();
+
+			last_thread = task.delay(max_time,LPH_NO_VIRTUALIZE(function()
+				last_thread = nil;
+
+				if SearchBox.Text:byte() and (tick() - wati_for_finish) >= max_time then
+					RunSearch(SearchBox.Text);
 				end;
-			end);
+			end));
 		end)));
 
 		NeverLose:AddSignal(Input.MouseEnter:Connect(LPH_NO_VIRTUALIZE(function()
@@ -5625,7 +6065,19 @@ function NeverLose:CreateWindow(Config)
 		end)));
 
 		Tab.SetValue = LPH_NO_VIRTUALIZE(function(value)
-			Tab.Signal:SetValue(value);
+			-- [PULSE] МИНИ-ФРИЗЫ ПРИ СМЕНЕ ВКЛАДКИ. Signal прогоняет SetRender по ВСЕМ
+			-- строкам вкладки, каждая делает 3-5 PlayAnimate: на вкладке с 30+ строками это
+			-- сотни TweenService:Create в один кадр. Строк уходящей вкладки всё равно не
+			-- видно, поэтому её поддерево гасим мгновенно, без твинов. Только при
+			-- переключении вкладок: при закрытии окна содержимое обязано угасать вместе с
+			-- самим окном, там ветка обычная.
+			if not value and Window.__SwitchingTab then
+				NeverLose:BeginInstantAnimate(TabFrame);
+				Tab.Signal:SetValue(value);
+				NeverLose:EndInstantAnimate(TabFrame);
+			else
+				Tab.Signal:SetValue(value);
+			end;
 
 			if value then
 				NeverLose.PlayAnimate(TabButton , SlowyTween , {
@@ -5664,15 +6116,27 @@ function NeverLose:CreateWindow(Config)
 			Tab.SetValue(false);
 		end;
 
-		local over = NeverLose:CreateInput(TabButton,LPH_NO_VIRTUALIZE(function()
+		-- [PULSE] выбор вкладки вынесен в Tab.Select — этим же путём на вкладку прыгает
+		-- поиск. Сначала гасим остальные вкладки (мгновенно, см. Tab.SetValue), и только
+		-- потом поднимаем свою, чтобы она честно проанимировалась.
+		Tab.Select = LPH_NO_VIRTUALIZE(function()
+			Window.__SwitchingTab = true;
+
 			for i,v in next , Window.Tabs do
 				if v.Idx == TabButton then
-					v.SetValue(true);
 					Window.CurrentTab = i;
 				else
 					v.SetValue(false);
 				end;
 			end;
+
+			Window.__SwitchingTab = false;
+
+			Tab.SetValue(true);
+		end);
+
+		local over = NeverLose:CreateInput(TabButton,LPH_NO_VIRTUALIZE(function()
+			Tab.Select();
 		end));
 
 		NeverLose:AddSignal(over.MouseEnter:Connect(LPH_NO_VIRTUALIZE(function()
@@ -5807,6 +6271,15 @@ function NeverLose:CreateWindow(Config)
 
 			local Section = NeverLose:RegisiterItem(SectionHandler , __HostSignal);
 
+			-- [PULSE] регистрируем секцию для поиска: строки складываются прямо в этот
+			-- SectionHandler, а сама секция живёт на вкладке Tab / под-вкладке __Host.
+			NeverLose.SectionRegisitry[SectionHandler] = {
+				Frame = SectionFrame,
+				Handler = SectionHandler,
+				Tab = Tab,
+				SubTab = __Host,
+			};
+
 			Section.SetRender = LPH_NO_VIRTUALIZE(function(value)
 				if value then
 					NeverLose.PlayAnimate(SectionLabel,SlowyTween,{
@@ -5842,7 +6315,7 @@ function NeverLose:CreateWindow(Config)
 		end;
 
 		function Tab:AddSubTabs(Items)
-			local BarHeight = 28;
+			local BarHeight = 32;
 			local BarOffset = BarHeight + 4;
 			local SingleMode = (RightScroll == LeftScroll);
 
@@ -5856,6 +6329,7 @@ function NeverLose:CreateWindow(Config)
 			local BarStroke = Instance.new("UIStroke")
 			local PillScroll = Instance.new("ScrollingFrame")
 			local PillLayout = Instance.new("UIListLayout")
+			local PillPadding = Instance.new("UIPadding")
 
 			BarFrame.Name = NeverLose.RandomString();
 			BarFrame.Parent = TabFrame
@@ -5886,7 +6360,7 @@ function NeverLose:CreateWindow(Config)
 			PillScroll.BorderSizePixel = 0
 			PillScroll.ClipsDescendants = true
 			PillScroll.Position = UDim2.new(0.5, 0, 0.5, 0)
-			PillScroll.Size = UDim2.new(1, -10, 1, -6)
+			PillScroll.Size = UDim2.new(1, -16, 1, -6)
 			PillScroll.CanvasSize = UDim2.fromOffset(0, 0)
 			PillScroll.ScrollBarThickness = 0
 			PillScroll.ScrollingDirection = Enum.ScrollingDirection.X
@@ -5897,10 +6371,14 @@ function NeverLose:CreateWindow(Config)
 			PillLayout.HorizontalAlignment = Enum.HorizontalAlignment.Left
 			PillLayout.VerticalAlignment = Enum.VerticalAlignment.Center
 			PillLayout.SortOrder = Enum.SortOrder.LayoutOrder
-			PillLayout.Padding = UDim.new(0, 4)
+			PillLayout.Padding = UDim.new(0, 5)
+
+			PillPadding.Parent = PillScroll
+			PillPadding.PaddingLeft = UDim.new(0, 2)
+			PillPadding.PaddingRight = UDim.new(0, 2)
 
 			NeverLose:AddSignal(PillLayout:GetPropertyChangedSignal('AbsoluteContentSize'):Connect(LPH_NO_VIRTUALIZE(function()
-				PillScroll.CanvasSize = UDim2.fromOffset(PillLayout.AbsoluteContentSize.X + 1 , 0);
+				PillScroll.CanvasSize = UDim2.fromOffset(PillLayout.AbsoluteContentSize.X + 5 , 0);
 			end)))
 
 			NeverLose:AddSignal(PillScroll.InputChanged:Connect(LPH_NO_VIRTUALIZE(function(input)
@@ -6015,18 +6493,18 @@ function NeverLose:CreateWindow(Config)
 				Pill.Name = NeverLose.RandomString();
 				Pill.Parent = PillScroll
 				Pill.BackgroundColor3 = Color3.fromRGB(25, 27, 33)
-				Pill.BackgroundTransparency = 0.500
+				Pill.BackgroundTransparency = 1.000
 				Pill.BorderColor3 = Color3.fromRGB(0, 0, 0)
 				Pill.BorderSizePixel = 0
 				Pill.ClipsDescendants = true
-				Pill.Size = UDim2.new(0, 60, 0, 20)
+				Pill.Size = UDim2.new(0, 60, 0, 22)
 				Pill.ZIndex = 9
 				Pill.LayoutOrder = #SubTabs.Items + 1
 
 				PillCorner.CornerRadius = UDim.new(1, 0)
 				PillCorner.Parent = Pill
 
-				PillStroke.Transparency = 0.650
+				PillStroke.Transparency = 1.000
 				PillStroke.Color = Color3.fromRGB(45, 48, 58)
 				PillStroke.Parent = Pill
 
@@ -6037,7 +6515,7 @@ function NeverLose:CreateWindow(Config)
 				PillLabel.BackgroundTransparency = 1.000
 				PillLabel.BorderColor3 = Color3.fromRGB(0, 0, 0)
 				PillLabel.BorderSizePixel = 0
-				PillLabel.Position = UDim2.new(0, 9, 0.5, 0)
+				PillLabel.Position = UDim2.new(0, 10, 0.5, 0)
 				PillLabel.Size = UDim2.new(0, 1, 0, 14)
 				PillLabel.ZIndex = 10
 				PillLabel.Font = Enum.Font.GothamMedium
@@ -6073,18 +6551,19 @@ function NeverLose:CreateWindow(Config)
 				local UpdateSize = LPH_NO_VIRTUALIZE(function(Instant)
 					local size = TextService:GetTextSize(PillLabel.Text , PillLabel.TextSize , PillLabel.Font , Vector2.new(math.huge , math.huge));
 					local iconspace = (PillIcon and 18) or 0;
+					local width = math.ceil(size.X) + 22 + iconspace;
 
-					PillLabel.Position = UDim2.new(0 , 9 + iconspace , 0.5 , 0);
-					PillLabel.Size = UDim2.new(0 , size.X + 2 , 0 , 14);
+					PillLabel.Position = UDim2.new(0 , 10 + iconspace , 0.5 , 0);
+					PillLabel.Size = UDim2.new(0 , math.ceil(size.X) + 2 , 0 , 14);
 
 					if Instant then
-						Pill.Size = UDim2.new(0 , size.X + 20 + iconspace , 0 , 20);
+						Pill.Size = UDim2.new(0 , width , 0 , 22);
 
 						return;
 					end;
 
 					NeverLose.PlayAnimate(Pill , SlowyTween , {
-						Size = UDim2.new(0 , size.X + 20 + iconspace , 0 , 20)
+						Size = UDim2.new(0 , width , 0 , 22)
 					})
 				end);
 
@@ -6193,14 +6672,15 @@ function NeverLose:CreateWindow(Config)
 							})
 						end;
 					elseif IsActive then
+						-- [PULSE] активная пилюля: тёмная подложка либы + акцентная обводка, без синей заливки
 						NeverLose.PlayAnimate(Pill , SlowyTween , {
-							BackgroundColor3 = NeverLose.AccentColor,
-							BackgroundTransparency = 0.650
+							BackgroundColor3 = Color3.fromRGB(25, 27, 33),
+							BackgroundTransparency = 0.150
 						})
 
 						NeverLose.PlayAnimate(PillStroke , SlowyTween , {
 							Color = NeverLose.AccentColor,
-							Transparency = 0.350
+							Transparency = 0.250
 						})
 
 						NeverLose.PlayAnimate(PillLabel , SlowyTween , {
@@ -6216,12 +6696,12 @@ function NeverLose:CreateWindow(Config)
 					else
 						NeverLose.PlayAnimate(Pill , SlowyTween , {
 							BackgroundColor3 = Color3.fromRGB(25, 27, 33),
-							BackgroundTransparency = 0.500
+							BackgroundTransparency = 1
 						})
 
 						NeverLose.PlayAnimate(PillStroke , SlowyTween , {
 							Color = Color3.fromRGB(45, 48, 58),
-							Transparency = 0.650
+							Transparency = 0.850
 						})
 
 						NeverLose.PlayAnimate(PillLabel , SlowyTween , {
@@ -6316,11 +6796,17 @@ function NeverLose:CreateWindow(Config)
 					end;
 
 					NeverLose.PlayAnimate(Pill , SlowyTween , {
-						BackgroundTransparency = 0.350
+						BackgroundColor3 = Color3.fromRGB(25, 27, 33),
+						BackgroundTransparency = 0.400
+					})
+
+					NeverLose.PlayAnimate(PillStroke , SlowyTween , {
+						Color = Color3.fromRGB(45, 48, 58),
+						Transparency = 0.600
 					})
 
 					NeverLose.PlayAnimate(PillLabel , SlowyTween , {
-						TextTransparency = 0.200
+						TextTransparency = 0.250
 					})
 				end)))
 
@@ -6330,7 +6816,11 @@ function NeverLose:CreateWindow(Config)
 					end;
 
 					NeverLose.PlayAnimate(Pill , SlowyTween , {
-						BackgroundTransparency = 0.500
+						BackgroundTransparency = 1
+					})
+
+					NeverLose.PlayAnimate(PillStroke , SlowyTween , {
+						Transparency = 0.850
 					})
 
 					NeverLose.PlayAnimate(PillLabel , SlowyTween , {
